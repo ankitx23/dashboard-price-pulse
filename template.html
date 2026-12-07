@@ -1335,7 +1335,23 @@
     return Math.round(v.reduce(function (a, b) { return a + b; }, 0) / v.length * 100) / 100;
   }
 
-  function buildFamilies(rows) {
+  function filterRows(rows) {
+    var q = state.query.trim().toLowerCase();
+    return !q ? rows.slice() : rows.filter(function (r) {
+      return r.sku.toLowerCase().indexOf(q) !== -1 ||
+        (r.amz_sku || '').toLowerCase().indexOf(q) !== -1 ||
+        (r.asin || '').toLowerCase().indexOf(q) !== -1;
+    });
+  }
+
+  function skuMap(win) {
+    var m = {};
+    if (win) win.rows.forEach(function (r) { m[r.sku] = r; });
+    return m;
+  }
+
+  // Family records. days = number of day columns; d3 = sku -> 3-day row (or null to skip).
+  function buildFamilies(rows, days, d3) {
     var byFam = {}, order = [];
     rows.forEach(function (row) {
       var f = skuFamily(row.sku);
@@ -1351,29 +1367,33 @@
       METRICS.forEach(function (m) {
         var avgs = g.rows.map(function (r) { return r.avg ? r.avg[m] : null; })
           .filter(function (x) { return x !== null && x !== undefined; });
-        rec.metrics[m] = {
-          days: DATES.map(function (_, i) { return mean(g.rows.map(function (r) { return r[m][i]; })); }),
-          avg: mean(avgs),
-          tail: [avgs.length ? Math.min.apply(null, avgs) : null, avgs.length ? Math.max.apply(null, avgs) : null]
-        };
+        var vals = [];
+        for (var i = 0; i < days; i++) vals.push(mean(g.rows.map(function (r) { return r[m][i]; })));
+        vals.push(mean(avgs));
+        if (d3) vals.push(mean(g.rows.map(function (r) { var t = d3[r.sku]; return t && t.avg ? t.avg[m] : null; })));
+        vals.push(avgs.length ? Math.min.apply(null, avgs) : null, avgs.length ? Math.max.apply(null, avgs) : null);
+        rec.metrics[m] = vals;
       });
       return rec;
     });
   }
 
-  function buildWorkbook(ExcelJS, rows) {
+  function buildWorkbook(ExcelJS) {
     var NAVY = 'FF1F3864', WHITE = 'FFFFFFFF', STRIPE = 'FFF2F5FA', BORDER = 'FFD0D7E2';
     var GROUP_FILL = { net_aggr: 'FF2E75B6', net_cons: 'FF548235', buy_box_net: 'FFC55A11' };
     var TAG_FILL = { Stable: 'FFE2EFDA', Moderate: 'FFFFF2CC', 'Highly Variable': 'FFF8CBAD',
       'Trending Up': 'FFE2EFDA', 'Trending Down': 'FFF8CBAD' };
     var money = '"$"#,##0.00';
     var thin = { style: 'thin', color: { argb: BORDER } };
-    var dayLabels = DATES.map(function (d) { return fmtDate(d).replace(/, \d{4}$/, ''); });
-    var span = DATES.length + 3;
+    var W = { money: 10, avg: 11, tag: 13 };
 
-    // opts: title, lead [{header, width, align}], tail {headers, money}, records [{lead, metrics}]
+    function dayLabels(dates) { return dates.map(function (d) { return fmtDate(d).replace(/, \d{4}$/, ''); }); }
+    function windowLabel(dates) { return fmtDate(dates[0]) + ' – ' + fmtDate(dates[dates.length - 1]); }
+
+    // opts: title, lead [{header, width, align}], cols [{header, kind: money|avg|tag}] (one metric group),
+    // records [{lead, metrics: {m: [values matching cols]}}]
     function writeSheet(ws, opts) {
-      var nLead = opts.lead.length;
+      var nLead = opts.lead.length, span = opts.cols.length;
       var nCols = nLead + METRICS.length * span;
 
       ws.mergeCells(1, 1, 1, nCols);
@@ -1394,13 +1414,11 @@
         var g = r2.getCell(col);
         g.value = METRIC_LABEL[m];
         g.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GROUP_FILL[m] } };
-        dayLabels.concat([DATES.length + '-day avg'], opts.tail.headers).forEach(function (h, i) {
-          r3.getCell(col + i).value = h;
-        });
+        opts.cols.forEach(function (c, i) { r3.getCell(col + i).value = c.header; });
         col += span;
       });
       [r2, r3].forEach(function (r) {
-        r.height = 20;
+        r.height = 30;
         for (var c = 1; c <= nCols; c++) {
           var cell = r.getCell(c);
           if (!cell.fill || !cell.fill.fgColor) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } };
@@ -1412,96 +1430,145 @@
 
       opts.records.forEach(function (rec, idx) {
         var vals = rec.lead.slice();
-        METRICS.forEach(function (m) {
-          var mm = rec.metrics[m];
-          vals = vals.concat(mm.days, [mm.avg], mm.tail);
-        });
+        METRICS.forEach(function (m) { vals = vals.concat(rec.metrics[m]); });
         var r = ws.addRow(vals);
         var stripe = idx % 2 === 1;
-        r.eachCell({ includeEmpty: true }, function (cell, c) {
+        for (var c = 1; c <= nCols; c++) {
+          var cell = r.getCell(c);
           cell.border = { bottom: thin };
           if (stripe) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: STRIPE } };
           if (c <= nLead) {
             if (opts.lead[c - 1].align) cell.alignment = { horizontal: opts.lead[c - 1].align };
-            return;
+            continue;
           }
-          var pos = (c - nLead - 1) % span;
-          if (pos < DATES.length + 1 || opts.tail.money) {
-            cell.numFmt = money;
-            if (pos === DATES.length) cell.font = { bold: true };
-          } else {
+          var kind = opts.cols[(c - nLead - 1) % span].kind;
+          if (kind === 'tag') {
             cell.alignment = { horizontal: 'center' };
             if (TAG_FILL[cell.value]) cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: TAG_FILL[cell.value] } };
+          } else {
+            cell.numFmt = money;
+            if (kind === 'avg') cell.font = { bold: true };
           }
-        });
+        }
       });
 
       ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: nCols } };
       opts.lead.forEach(function (l, i) { ws.getColumn(i + 1).width = l.width; });
-      for (var c = nLead + 1; c <= nCols; c++) {
-        var pos = (c - nLead - 1) % span;
-        ws.getColumn(c).width = pos < DATES.length ? 10 : (pos === DATES.length ? 11 : 12);
-      }
+      for (var c = nLead + 1; c <= nCols; c++) ws.getColumn(c).width = W[opts.cols[(c - nLead - 1) % span].kind];
     }
 
     function textWidth(values, min, max) {
       return Math.min(max, Math.max(min, values.reduce(function (w, v) { return Math.max(w, String(v).length); }, 0) + 2));
     }
 
-    var windowLabel = fmtDate(DATES[0]) + ' – ' + fmtDate(DATES[DATES.length - 1]);
-    var filterLabel = state.query ? '  ·  filter: "' + state.query + '"' : '';
-    var families = buildFamilies(rows);
+    // Keep each family's SKUs together, then by SKU.
+    function sortByFamily(recs) {
+      return recs.sort(function (a, b) {
+        return a.lead[0] < b.lead[0] ? -1 : a.lead[0] > b.lead[0] ? 1 : (a.lead[1] < b.lead[1] ? -1 : a.lead[1] > b.lead[1] ? 1 : 0);
+      });
+    }
+    function skuLead() {
+      return [
+        { header: 'Family', width: 30 },
+        { header: 'SKU', width: 45 },
+        { header: 'Amazon SKU', width: 34 },
+        { header: 'ASIN', width: 13 }
+      ];
+    }
+    var famLead = [
+      { header: 'Family', width: 30 },
+      { header: 'SKUs', width: 7, align: 'center' },
+      { header: 'Colors', width: 40 }
+    ];
+    function money7(dates) { return dayLabels(dates).map(function (h) { return { header: h, kind: 'money' }; }); }
+    function tag(tr, k) { return (tr && tr[k]) || ''; }
 
+    var filterLabel = state.query ? '  ·  filter: "' + state.query + '"' : '';
     var wb = new ExcelJS.Workbook();
     wb.creator = 'Price Pulse';
     wb.created = new Date();
 
-    var skuRecords = rows.map(function (row) {
+    var cur = WEEKS.current, d3win = WEEKS.last3, prev = WEEKS.prev;
+    var d3 = skuMap(d3win);
+    var curRows = filterRows(cur.rows);
+    var d3Label = d3win ? ' (' + windowLabel(d3win.dates) + ')' : '';
+
+    // Sheet 1: this week, with the 3-day figures right after the 7-day ones.
+    var curRecs = sortByFamily(curRows.map(function (row) {
       var rec = { lead: [skuFamily(row.sku).family, row.sku, row.amz_sku || '', row.asin || ''], metrics: {} };
+      var r3 = d3[row.sku];
       METRICS.forEach(function (m) {
-        var tr = (row.trend && row.trend[m]) || {};
-        rec.metrics[m] = {
-          days: row[m].map(function (v) { return v === null || v === undefined ? null : v; }),
-          avg: row.avg ? row.avg[m] : null,
-          tail: [tr.variability || '', tr.trend || '']
-        };
+        var tr = row.trend && row.trend[m], tr3 = r3 && r3.trend && r3.trend[m];
+        rec.metrics[m] = row[m].map(function (v) { return v === null || v === undefined ? null : v; }).concat([
+          row.avg ? row.avg[m] : null,
+          r3 && r3.avg ? r3.avg[m] : null,
+          tag(tr, 'variability'), tag(tr, 'trend'),
+          tag(tr3, 'variability'), tag(tr3, 'trend')
+        ]);
       });
       return rec;
-    });
-    // Keep each family's SKUs together; within a family, keep the page's sort order.
-    skuRecords = skuRecords.map(function (rec, i) { return { rec: rec, i: i }; })
-      .sort(function (a, b) { return a.rec.lead[0] < b.rec.lead[0] ? -1 : a.rec.lead[0] > b.rec.lead[0] ? 1 : a.i - b.i; })
-      .map(function (x) { return x.rec; });
-
-    writeSheet(wb.addWorksheet('Price Pulse', { views: [{ state: 'frozen', xSplit: 2, ySplit: 3 }] }), {
-      title: 'Price Pulse  ·  ' + windowLabel + '  ·  ' + rows.length.toLocaleString() + ' SKUs' + filterLabel,
-      lead: [
-        { header: 'Family', width: textWidth(families.map(function (f) { return f.lead[0]; }), 12, 45) },
-        { header: 'SKU', width: textWidth(rows.map(function (r) { return r.sku; }), 12, 60) },
-        { header: 'Amazon SKU', width: 34 },
-        { header: 'ASIN', width: 13 }
-      ],
-      tail: { headers: ['Variability', 'Trend'], money: false },
-      records: skuRecords
+    }));
+    var tailCols = [
+      { header: '7-day avg', kind: 'avg' }, { header: '3-day avg', kind: 'avg' },
+      { header: '7D Variability', kind: 'tag' }, { header: '7D Trend', kind: 'tag' },
+      { header: '3D Variability', kind: 'tag' }, { header: '3D Trend', kind: 'tag' }
+    ];
+    writeSheet(wb.addWorksheet('This week', { views: [{ state: 'frozen', xSplit: 2, ySplit: 3 }] }), {
+      title: 'Price Pulse  ·  This week ' + windowLabel(cur.dates) + '  ·  3 days' + d3Label + '  ·  ' + curRows.length.toLocaleString() + ' SKUs' + filterLabel,
+      lead: skuLead(), cols: money7(cur.dates).concat(tailCols), records: curRecs
     });
 
+    var curFams = buildFamilies(curRows, cur.dates.length, d3);
     writeSheet(wb.addWorksheet('Families', { views: [{ state: 'frozen', xSplit: 1, ySplit: 3 }] }), {
-      title: 'Price Pulse Families  ·  ' + windowLabel + '  ·  ' + families.length.toLocaleString() +
-        ' families from ' + rows.length.toLocaleString() + ' SKUs' + filterLabel,
-      lead: [
-        { header: 'Family', width: textWidth(families.map(function (f) { return f.lead[0]; }), 12, 45) },
-        { header: 'SKUs', width: 7, align: 'center' },
-        { header: 'Colors', width: 40 }
-      ],
-      tail: { headers: ['Lowest SKU avg', 'Highest SKU avg'], money: true },
-      records: families
+      title: 'Price Pulse Families  ·  This week ' + windowLabel(cur.dates) + '  ·  3 days' + d3Label + '  ·  ' +
+        curFams.length.toLocaleString() + ' families from ' + curRows.length.toLocaleString() + ' SKUs' + filterLabel,
+      lead: famLead,
+      cols: money7(cur.dates).concat([
+        { header: '7-day avg', kind: 'avg' }, { header: '3-day avg', kind: 'avg' },
+        { header: 'Lowest SKU avg', kind: 'money' }, { header: 'Highest SKU avg', kind: 'money' }
+      ]),
+      records: curFams
     });
 
+    // Last week sheets.
+    if (prev) {
+      var prevRows = filterRows(prev.rows);
+      var prevRecs = sortByFamily(prevRows.map(function (row) {
+        var rec = { lead: [skuFamily(row.sku).family, row.sku, row.amz_sku || '', row.asin || ''], metrics: {} };
+        METRICS.forEach(function (m) {
+          var tr = row.trend && row.trend[m];
+          rec.metrics[m] = row[m].map(function (v) { return v === null || v === undefined ? null : v; })
+            .concat([row.avg ? row.avg[m] : null, tag(tr, 'variability'), tag(tr, 'trend')]);
+        });
+        return rec;
+      }));
+      writeSheet(wb.addWorksheet('Last week', { views: [{ state: 'frozen', xSplit: 2, ySplit: 3 }] }), {
+        title: 'Price Pulse  ·  Last week ' + windowLabel(prev.dates) + '  ·  ' + prevRows.length.toLocaleString() + ' SKUs' + filterLabel,
+        lead: skuLead(),
+        cols: money7(prev.dates).concat([
+          { header: '7-day avg', kind: 'avg' }, { header: 'Variability', kind: 'tag' }, { header: 'Trend', kind: 'tag' }
+        ]),
+        records: prevRecs
+      });
+      var prevFams = buildFamilies(prevRows, prev.dates.length, null);
+      writeSheet(wb.addWorksheet('Last week families', { views: [{ state: 'frozen', xSplit: 1, ySplit: 3 }] }), {
+        title: 'Price Pulse Families  ·  Last week ' + windowLabel(prev.dates) + '  ·  ' +
+          prevFams.length.toLocaleString() + ' families from ' + prevRows.length.toLocaleString() + ' SKUs' + filterLabel,
+        lead: famLead,
+        cols: money7(prev.dates).concat([
+          { header: '7-day avg', kind: 'avg' },
+          { header: 'Lowest SKU avg', kind: 'money' }, { header: 'Highest SKU avg', kind: 'money' }
+        ]),
+        records: prevFams
+      });
+    }
+
+    wb.__count = curRows.length;
     return wb;
   }
 
   downloadBtn.addEventListener('click', function () {
-    var rows = state.filtered;
+    var rows = filterRows(WEEKS.current.rows);
     if (!rows.length) {
       refreshStatus.className = 'refresh-status err';
       refreshStatus.textContent = 'Nothing to download';
@@ -1512,12 +1579,12 @@
     refreshStatus.className = 'refresh-status';
     refreshStatus.textContent = 'Building Excel…';
     loadExcelJS()
-      .then(function (ExcelJS) { return buildWorkbook(ExcelJS, rows).xlsx.writeBuffer(); })
+      .then(function (ExcelJS) { return buildWorkbook(ExcelJS).xlsx.writeBuffer(); })
       .then(function (buf) {
         var blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
         var a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'Price Pulse ' + DATES[0] + ' to ' + DATES[DATES.length - 1] + '.xlsx';
+        a.download = 'Price Pulse ' + WEEKS.current.dates[0] + ' to ' + WEEKS.current.dates[WEEKS.current.dates.length - 1] + '.xlsx';
         document.body.appendChild(a);
         a.click();
         setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
