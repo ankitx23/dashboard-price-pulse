@@ -1023,7 +1023,7 @@
     // was actually drawn at (see the resize-to-fit pass in renderRows),
     // so each date lines up with its point on the line instead of
     // drifting right or leaving blank space after the last point.
-    var figs = '<div class="detail-figures" style="width:' + chartW + 'px">' +
+    var figs = '<div class="detail-figures" style="width:' + chartW + 'px;grid-template-columns:repeat(' + row[metric].length + ',1fr)">' +
       row[metric].map(function (v, i) { return '<div class="d">' + fmtDate(DATES[i]) + '</div>'; }).join('') +
       row[metric].map(function (v) { return '<div class="v">' + (v === null || v === undefined ? '&ndash;' : v.toFixed(2)) + '</div>'; }).join('') +
       '</div>';
