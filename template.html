@@ -796,6 +796,7 @@
     <div class="week-toggle" role="group" aria-label="Week shown">
       <button type="button" data-week="current" aria-pressed="true">This week</button>
       <button type="button" data-week="prev" aria-pressed="false" title="The 7 days before this window">Last week</button>
+      <button type="button" data-week="last3" aria-pressed="false" title="The last 3 days of this window">3 days</button>
     </div>
     <div class="result-count" id="result-count"></div>
     <div class="sort-hint">click a column to sort &middot; click a row for the daily breakdown</div>
@@ -834,7 +835,7 @@
   var DATES = raw.dates;
   var ROWS = raw.rows;
   // This week = top-level dates/rows; last week = raw.prev (null if no history yet).
-  var WEEKS = { current: { dates: raw.dates, rows: raw.rows }, prev: raw.prev || null };
+  var WEEKS = { current: { dates: raw.dates, rows: raw.rows }, prev: raw.prev || null, last3: raw.last3 || null };
   var METRICS = ['net_aggr', 'net_cons', 'buy_box_net'];
   var METRIC_LABEL = { net_aggr: 'Net aggr', net_cons: 'Net cons', buy_box_net: 'Buy box net' };
   var PAGE_SIZE = 50;
@@ -941,7 +942,7 @@
     var strokeW = big ? 2 : 1.4;
     var dotR = big ? 3.5 : 2.2;
     var realPts = pts.filter(function (p) { return !p.synthetic; });
-    var svg = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" class="spark" role="img" aria-label="7 day trend">';
+    var svg = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" class="spark" role="img" aria-label="Price trend">';
     svg += '<line x1="' + pad + '" y1="' + (h - pad) + '" x2="' + (w - pad) + '" y2="' + (h - pad) + '" stroke="var(--border)" stroke-width="1"/>';
     svg += '<path d="' + d + '" fill="none" stroke="var(--accent-line)" stroke-width="' + strokeW + '" stroke-linecap="round" stroke-linejoin="round"/>';
     realPts.forEach(function (p, idx) {
@@ -1245,7 +1246,7 @@
         return resp.json();
       })
       .then(function (data) {
-        WEEKS = { current: { dates: data.dates, rows: data.rows }, prev: data.prev || null };
+        WEEKS = { current: { dates: data.dates, rows: data.rows }, prev: data.prev || null, last3: data.last3 || null };
         if (data.published_at) publishedAt = new Date(data.published_at);
         tickPublished();
         showWeek(WEEKS[state.week] ? state.week : 'current');
@@ -1272,13 +1273,14 @@
     document.getElementById('date-end').textContent = fmtDate(DATES[DATES.length - 1]);
     Array.prototype.forEach.call(weekButtons, function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-week') === which ? 'true' : 'false');
-      if (b.getAttribute('data-week') === 'prev') b.disabled = !WEEKS.prev;
+      var w = b.getAttribute('data-week');
+      if (w !== 'current') b.disabled = !WEEKS[w];
     });
     applyFilterSort();
   }
 
   Array.prototype.forEach.call(weekButtons, function (b) {
-    if (b.getAttribute('data-week') === 'prev') b.disabled = !WEEKS.prev;
+    if (b.getAttribute('data-week') !== 'current') b.disabled = !WEEKS[b.getAttribute('data-week')];
     b.addEventListener('click', function () {
       var which = b.getAttribute('data-week');
       if (which !== state.week && WEEKS[which]) showWeek(which);
@@ -1388,7 +1390,7 @@
         var g = r2.getCell(col);
         g.value = METRIC_LABEL[m];
         g.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GROUP_FILL[m] } };
-        dayLabels.concat(['7-day avg'], opts.tail.headers).forEach(function (h, i) {
+        dayLabels.concat([DATES.length + '-day avg'], opts.tail.headers).forEach(function (h, i) {
           r3.getCell(col + i).value = h;
         });
         col += span;
