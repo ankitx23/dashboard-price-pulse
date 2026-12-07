@@ -892,7 +892,8 @@
     setMin('stat-buybox-min', 'buy_box_net', rows);
   }
 
-  function sparkPath(values, w, h, pad) {
+  function sparkPath(values, w, h, pad, padX) {
+    if (padX === undefined) padX = pad;
     var pts = [];
     var idxVals = [];
     for (var i = 0; i < values.length; i++) {
@@ -904,7 +905,7 @@
     var range = max - min;
     var n = values.length;
     idxVals.forEach(function (p) {
-      var x = pad + (p.i / (n - 1)) * (w - pad * 2);
+      var x = padX + (p.i / (n - 1)) * (w - padX * 2);
       // A perfectly flat price (range 0) has nothing to scale against -
       // draw it through the vertical middle instead of falling through to
       // the bottom edge, where it visually merges with the axis line.
@@ -918,11 +919,11 @@
     // gap in the middle, just at an end where there's nothing to join to.
     var firstReal = pts[0];
     if (firstReal.i > 0) {
-      pts.unshift({ x: pad, y: firstReal.y, v: firstReal.v, i: 0, synthetic: true });
+      pts.unshift({ x: padX, y: firstReal.y, v: firstReal.v, i: 0, synthetic: true });
     }
     var lastReal = pts[pts.length - 1];
     if (!lastReal.synthetic && lastReal.i < n - 1) {
-      var tailX = pad + (w - pad * 2);
+      var tailX = w - padX;
       pts.push({ x: tailX, y: lastReal.y, v: lastReal.v, i: n - 1, synthetic: true });
     }
 
@@ -931,7 +932,10 @@
 
   function renderSparkSVG(values, w, h, big) {
     var pad = big ? 6 : 3;
-    var pts = sparkPath(values, w, h, pad);
+    // Big (expanded) charts put each day's point at the centre of its
+    // date/price column below, so points line up with their labels for
+    // any number of days (7 for a week, 3 for the 3-day view).
+    var pts = sparkPath(values, w, h, pad, big ? w / (2 * values.length) : pad);
     if (!pts) return '<span class="metric-none">not enough data</span>';
 
     // Missing days in the middle of the range are simply skipped - the
