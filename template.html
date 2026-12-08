@@ -796,6 +796,7 @@
     <div class="week-toggle" role="group" aria-label="Week shown">
       <button type="button" data-week="current" aria-pressed="true">This week</button>
       <button type="button" data-week="prev" aria-pressed="false" title="The 7 days before this window">Last week</button>
+      <button type="button" data-week="last3" aria-pressed="false" title="The last 3 days of this window">3 days</button>
     </div>
     <div class="result-count" id="result-count"></div>
     <div class="sort-hint">click a column to sort &middot; click a row for the daily breakdown</div>
@@ -834,7 +835,7 @@
   var DATES = raw.dates;
   var ROWS = raw.rows;
   // This week = top-level dates/rows; last week = raw.prev (null if no history yet).
-  var WEEKS = { current: { dates: raw.dates, rows: raw.rows }, prev: raw.prev || null };
+  var WEEKS = { current: { dates: raw.dates, rows: raw.rows }, prev: raw.prev || null, last3: raw.last3 || null };
   var METRICS = ['net_aggr', 'net_cons', 'buy_box_net'];
   var METRIC_LABEL = { net_aggr: 'Net aggr', net_cons: 'Net cons', buy_box_net: 'Buy box net' };
   var PAGE_SIZE = 50;
@@ -891,7 +892,8 @@
     setMin('stat-buybox-min', 'buy_box_net', rows);
   }
 
-  function sparkPath(values, w, h, pad) {
+  function sparkPath(values, w, h, pad, padX) {
+    if (padX === undefined) padX = pad;
     var pts = [];
     var idxVals = [];
     for (var i = 0; i < values.length; i++) {
@@ -903,7 +905,7 @@
     var range = max - min;
     var n = values.length;
     idxVals.forEach(function (p) {
-      var x = pad + (p.i / (n - 1)) * (w - pad * 2);
+      var x = padX + (p.i / (n - 1)) * (w - padX * 2);
       // A perfectly flat price (range 0) has nothing to scale against -
       // draw it through the vertical middle instead of falling through to
       // the bottom edge, where it visually merges with the axis line.
@@ -917,11 +919,11 @@
     // gap in the middle, just at an end where there's nothing to join to.
     var firstReal = pts[0];
     if (firstReal.i > 0) {
-      pts.unshift({ x: pad, y: firstReal.y, v: firstReal.v, i: 0, synthetic: true });
+      pts.unshift({ x: padX, y: firstReal.y, v: firstReal.v, i: 0, synthetic: true });
     }
     var lastReal = pts[pts.length - 1];
     if (!lastReal.synthetic && lastReal.i < n - 1) {
-      var tailX = pad + (w - pad * 2);
+      var tailX = w - padX;
       pts.push({ x: tailX, y: lastReal.y, v: lastReal.v, i: n - 1, synthetic: true });
     }
 
@@ -930,7 +932,10 @@
 
   function renderSparkSVG(values, w, h, big) {
     var pad = big ? 6 : 3;
-    var pts = sparkPath(values, w, h, pad);
+    // Big (expanded) charts put each day's point at the centre of its
+    // date/price column below, so points line up with their labels for
+    // any number of days (7 for a week, 3 for the 3-day view).
+    var pts = sparkPath(values, w, h, pad, big ? w / (2 * values.length) : pad);
     if (!pts) return '<span class="metric-none">not enough data</span>';
 
     // Missing days in the middle of the range are simply skipped - the
@@ -941,7 +946,7 @@
     var strokeW = big ? 2 : 1.4;
     var dotR = big ? 3.5 : 2.2;
     var realPts = pts.filter(function (p) { return !p.synthetic; });
-    var svg = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" class="spark" role="img" aria-label="7 day trend">';
+    var svg = '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" class="spark" role="img" aria-label="Price trend">';
     svg += '<line x1="' + pad + '" y1="' + (h - pad) + '" x2="' + (w - pad) + '" y2="' + (h - pad) + '" stroke="var(--border)" stroke-width="1"/>';
     svg += '<path d="' + d + '" fill="none" stroke="var(--accent-line)" stroke-width="' + strokeW + '" stroke-linecap="round" stroke-linejoin="round"/>';
     realPts.forEach(function (p, idx) {
@@ -1022,7 +1027,7 @@
     // was actually drawn at (see the resize-to-fit pass in renderRows),
     // so each date lines up with its point on the line instead of
     // drifting right or leaving blank space after the last point.
-    var figs = '<div class="detail-figures" style="width:' + chartW + 'px">' +
+    var figs = '<div class="detail-figures" style="width:' + chartW + 'px;grid-template-columns:repeat(' + row[metric].length + ',1fr)">' +
       row[metric].map(function (v, i) { return '<div class="d">' + fmtDate(DATES[i]) + '</div>'; }).join('') +
       row[metric].map(function (v) { return '<div class="v">' + (v === null || v === undefined ? '&ndash;' : v.toFixed(2)) + '</div>'; }).join('') +
       '</div>';
@@ -1245,7 +1250,7 @@
         return resp.json();
       })
       .then(function (data) {
-        WEEKS = { current: { dates: data.dates, rows: data.rows }, prev: data.prev || null };
+        WEEKS = { current: { dates: data.dates, rows: data.rows }, prev: data.prev || null, last3: data.last3 || null };
         if (data.published_at) publishedAt = new Date(data.published_at);
         tickPublished();
         showWeek(WEEKS[state.week] ? state.week : 'current');
@@ -1272,13 +1277,14 @@
     document.getElementById('date-end').textContent = fmtDate(DATES[DATES.length - 1]);
     Array.prototype.forEach.call(weekButtons, function (b) {
       b.setAttribute('aria-pressed', b.getAttribute('data-week') === which ? 'true' : 'false');
-      if (b.getAttribute('data-week') === 'prev') b.disabled = !WEEKS.prev;
+      var w = b.getAttribute('data-week');
+      if (w !== 'current') b.disabled = !WEEKS[w];
     });
     applyFilterSort();
   }
 
   Array.prototype.forEach.call(weekButtons, function (b) {
-    if (b.getAttribute('data-week') === 'prev') b.disabled = !WEEKS.prev;
+    if (b.getAttribute('data-week') !== 'current') b.disabled = !WEEKS[b.getAttribute('data-week')];
     b.addEventListener('click', function () {
       var which = b.getAttribute('data-week');
       if (which !== state.week && WEEKS[which]) showWeek(which);
@@ -1388,7 +1394,7 @@
         var g = r2.getCell(col);
         g.value = METRIC_LABEL[m];
         g.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GROUP_FILL[m] } };
-        dayLabels.concat(['7-day avg'], opts.tail.headers).forEach(function (h, i) {
+        dayLabels.concat([DATES.length + '-day avg'], opts.tail.headers).forEach(function (h, i) {
           r3.getCell(col + i).value = h;
         });
         col += span;
